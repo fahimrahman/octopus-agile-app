@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Octopus Agile Glasgow</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --octopus-purple: #100030;
+            --octopus-pink: #ff00ff;
+            --text-white: #ffffff;
+            --bg-dark: #050015;
+            --current-line: #ff3b30;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: var(--bg-dark);
+            color: var(--text-white);
+            margin: 0; padding: 15px;
+            display: flex; flex-direction: column; align-items: center;
+        }
+
+        .container { width: 100%; max-width: 500px; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+        .date-display { color: var(--octopus-pink); font-weight: bold; font-size: 0.9rem; }
+        .refresh-btn { background: var(--octopus-pink); border: none; color: white; padding: 8px 15px; border-radius: 20px; font-weight: bold; cursor: pointer; }
+
+        .tabs { display: flex; background: #2a1b4d; border-radius: 12px; padding: 4px; margin-bottom: 15px; }
+        .tab { flex: 1; padding: 10px; text-align: center; border-radius: 10px; cursor: pointer; font-weight: bold; }
+        .tab.active { background: var(--octopus-pink); color: white; }
+
+        .chart-wrapper { background: var(--octopus-purple); border-radius: 15px; padding: 15px; margin-bottom: 20px; height: 250px; position: relative; }
+        
+        .controls { display: flex; gap: 8px; margin-bottom: 10px; }
+        .controls button { flex: 1; background: #2a1b4d; border: 1px solid var(--octopus-pink); color: white; padding: 10px; border-radius: 8px; font-size: 0.85rem; }
+
+        table { width: 100%; border-collapse: collapse; background: var(--octopus-purple); border-radius: 15px; overflow: hidden; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #2a1b4d; font-size: 0.9rem; }
+        th { background: #1a0b3d; font-size: 0.75rem; text-transform: uppercase; color: #aaa; }
+        .price-cell { font-weight: bold; color: var(--octopus-pink); }
+        .negative-price { color: #00ffcc !important; }
+        .current-row { background: rgba(255, 59, 48, 0.2); }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <div>
+            <h2 style="margin:0">Agile Glasgow (G3)</h2>
+            <div id="date-label" class="date-display"></div>
+        </div>
+        <button class="refresh-btn" onclick="fetchData()">Refresh</button>
+    </header>
+
+    <div class="tabs">
+        <div id="tab-today" class="tab active" onclick="switchTab('today')">Today</div>
+        <div id="tab-tomorrow" class="tab" onclick="switchTab('tomorrow')">Tomorrow</div>
+    </div>
+
+    <div class="chart-wrapper">
+        <canvas id="priceChart"></canvas>
+    </div>
+
+    <div class="controls">
+        <button onclick="toggleSort('time')">Time <span id="icon-time">↕</span></button>
+        <button onclick="toggleSort('price')">Price <span id="icon-price">↕</span></button>
+    </div>
+
+    <table>
+        <thead><tr><th>Time (AM/PM)</th><th>p/kWh</th></tr></thead>
+        <tbody id="table-body"></tbody>
+    </table>
+</div>
+
+<script>
+    const API_URL = "https://api.octopus.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-N/standard-unit-rates/";
+    let allData = { today: [], tomorrow: [] };
+    let currentView = 'today';
+    let sortState = { col: 'time', dir: 'asc' };
+    let myChart = null;
+
+    async function fetchData() {
+        const res = await fetch(API_URL);
+        const json = await res.json();
+        const results = json.results;
+
+        const todayStr = new Date().toISOString().split('T')[0];
+        const tomorrowStr = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+
+        allData.today = results.filter(d => d.valid_from.startsWith(todayStr)).reverse();
+        allData.tomorrow = results.filter(d => d.valid_from.startsWith(tomorrowStr)).reverse();
+
+        updateUI();
+    }
+
+    function switchTab(t) { currentView = t; updateUI(); }
+
+    function updateUI() {
+        document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+        document.getElementById(`tab-${currentView}`).classList.add('active');
+        
+        const dateObj = currentView === 'today' ? new Date() : new Date(Date.now() + 86400000);
+        document.getElementById('date-label').innerText = dateObj.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short' });
+
+        renderChart();
+        renderTable();
+    }
+
+    function toggleSort(col) {
+        if (sortState.col === col) sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+        else { sortState.col = col; sortState.dir = 'asc'; }
+        renderTable();
+    }
+
+    function renderChart() {
+        const ctx = document.getElementById('priceChart').getContext('2d');
+        const dataSet = allData[currentView];
+        if (myChart) myChart.destroy();
+        if (!dataSet.length) return;
+
+        const labels = dataSet.map(d => new Date(d.valid_from).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true }));
+        const prices = dataSet.map(d => d.value_inc_vat);
+        
+        // Find current time index
+        const now = new Date();
+        const currentIndex = dataSet.findIndex(d => {
+            const start = new Date(d.valid_from);
+            const end = new Date(d.valid_to);
+            return now >= start && now < end;
+        });
+
+        myChart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: labels,
+                datasets: [{
+                    data: prices,
+                    backgroundColor: prices.map((p, i) => i === currentIndex && currentView === 'today' ? '#ff3b30' : (p < 0 ? '#00ffcc' : '#ff00ff')),
+                    borderRadius: 3
+                }]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { display: false }, grid: { display: false } },
+                    y: { ticks: { color: '#888' }, grid: { color: '#2a1b4d' } }
+                }
+            },
+            plugins: [{
+                // Custom vertical line plugin
+                afterDraw: chart => {
+                    if (currentView === 'today' && currentIndex !== -1) {
+                        const {ctx, chartArea: {top, bottom}, scales: {x}} = chart;
+                        const xPos = x.getPixelForValue(currentIndex);
+                        ctx.save();
+                        ctx.strokeStyle = '#ff3b30';
+                        ctx.lineWidth = 2;
+                        ctx.setLineDash([5, 5]);
+                        ctx.beginPath(); ctx.moveTo(xPos, top); ctx.lineTo(xPos, bottom); ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+            }]
+        });
+    }
+
+    function renderTable() {
+        const tbody = document.getElementById('table-body');
+        const dataSet = [...allData[currentView]];
+        tbody.innerHTML = '';
+
+        if (!dataSet.length) {
+            tbody.innerHTML = '<tr><td colspan="2" style="text-align:center;padding:40px">Tomorrow\'s rates arrive after 4PM.</td></tr>';
+            return;
+        }
+
+        dataSet.sort((a, b) => {
+            let vA = sortState.col === 'time' ? new Date(a.valid_from) : a.value_inc_vat;
+            let vB = sortState.col === 'time' ? new Date(b.valid_from) : b.value_inc_vat;
+            return sortState.dir === 'asc' ? vA - vB : vB - vA;
+        });
+
+        const now = new Date();
+        dataSet.forEach(item => {
+            const row = document.createElement('tr');
+            const start = new Date(item.valid_from);
+            const end = new Date(item.valid_to);
+            if (now >= start && now < end && currentView === 'today') row.className = 'current-row';
+
+            const timeStr = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+            const price = item.value_inc_vat.toFixed(2);
+            row.innerHTML = `<td>${timeStr}</td><td class="${item.value_inc_vat < 0 ? 'price-cell negative-price' : 'price-cell'}">${price}p</td>`;
+            tbody.appendChild(row);
+        });
+
+        document.getElementById('icon-time').innerText = sortState.col === 'time' ? (sortState.dir === 'asc' ? '↑' : '↓') : '↕';
+        document.getElementById('icon-price').innerText = sortState.col === 'price' ? (sortState.dir === 'asc' ? '↑' : '↓') : '↕';
+    }
+
+    fetchData();
+</script>
+</body>
+</html>
